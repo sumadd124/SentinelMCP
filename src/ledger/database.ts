@@ -14,13 +14,15 @@ if (useTurso && !tursoToken) {
   );
 }
 
-const dbDir = path.resolve(process.cwd(), "data");
+const configuredDbPath = process.env.DATABASE_PATH?.trim();
+const dbPath = configuredDbPath
+  ? path.resolve(process.cwd(), configuredDbPath)
+  : path.resolve(process.cwd(), "data", "sentinel_ledger.db");
+const dbDir = path.dirname(dbPath);
 
 if (!useTurso && !fs.existsSync(dbDir)) {
   fs.mkdirSync(dbDir, { recursive: true });
 }
-
-const dbPath = path.join(dbDir, "sentinel_ledger.db");
 
 export const client: Client = useTurso
   ? createClient({

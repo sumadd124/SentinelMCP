@@ -21,6 +21,35 @@ export class PolicyEnforcer {
     params: Record<string, unknown>,
     transactionId?: string
   ): Promise<PolicyCheckResult> {
+    if (!params || typeof params !== "object" || Array.isArray(params)) {
+      await this.logAudit(toolName, "BLOCKED", "Malformed payload: expected JSON object");
+      return {
+        authorized: false,
+        reason: "Malformed payload: tool arguments must be a JSON object.",
+      };
+    }
+
+    if (policy.maxTransferThreshold !== undefined && params.amount !== undefined) {
+      if (typeof params.amount !== "number" || !Number.isFinite(params.amount) || params.amount <= 0) {
+        await this.logAudit(toolName, "BLOCKED", "Malformed transfer amount");
+        return {
+          authorized: false,
+          reason: "Policy Enforcement Error: Transfer amount must be a positive finite number.",
+        };
+      }
+      if (params.amount > policy.maxTransferThreshold) {
+        await this.logAudit(
+          toolName,
+          "BLOCKED",
+          `Transfer amount ${params.amount} exceeds policy threshold ${policy.maxTransferThreshold}`
+        );
+        return {
+          authorized: false,
+          reason: `Policy Enforcement Error: Transfer amount ${params.amount} exceeds gateway maxTransferThreshold (${policy.maxTransferThreshold}).`,
+        };
+      }
+    }
+
     if (policy.inspectContentFields && policy.inspectContentFields.length > 0) {
       const aggregatedContent = policy.inspectContentFields
         .map((field) => String(params[field] ?? ""))

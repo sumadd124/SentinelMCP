@@ -2,6 +2,7 @@ import { client } from "./database.js";
 import crypto from "node:crypto";
 import { sagaEngine } from "./rollback.js";
 import { logger } from "../telemetry/events.js";
+import { redactSensitivePayload } from "../security/redact.js";
 
 export class TransactionLedger {
   static async createTransaction(initiator = "system"): Promise<string> {
@@ -36,9 +37,9 @@ export class TransactionLedger {
         transactionId,
         stepOrder,
         toolName,
-        JSON.stringify(input),
-        JSON.stringify(output),
-        compensationPayload ? JSON.stringify(compensationPayload) : null,
+        JSON.stringify(redactSensitivePayload(input)),
+        JSON.stringify(redactSensitivePayload(output)),
+        compensationPayload ? JSON.stringify(redactSensitivePayload(compensationPayload)) : null,
         new Date().toISOString(),
       ],
     });

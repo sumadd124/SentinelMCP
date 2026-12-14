@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { redactSensitivePayload } from "../security/redact.js";
 
 export interface TelemetryEvent {
   type: string;
@@ -15,6 +16,7 @@ class TelemetryBroadcaster extends EventEmitter {
   broadcast(event: TelemetryEvent): void {
     const payload = {
       ...event,
+      ...(event.params ? { params: redactSensitivePayload(event.params) } : {}),
       timestamp: event.timestamp || new Date().toISOString(),
     };
     this.emit("telemetry", payload);

@@ -1,14 +1,17 @@
 import crypto from "node:crypto";
+import { z } from "zod";
 import { config } from "../config.js";
 import { db } from "../ledger/database.js";
 
-export interface CapabilityClaims {
-  action: string;
-  scope: string;
-  nonce: string;
-  expiresAt: number;
-  maxAmount?: number;
-}
+const CapabilityClaimsSchema = z.object({
+  action: z.string().min(1),
+  scope: z.string().min(1),
+  nonce: z.string().min(8),
+  expiresAt: z.number().int().finite(),
+  maxAmount: z.number().finite().nonnegative().optional(),
+});
+
+export type CapabilityClaims = z.infer<typeof CapabilityClaimsSchema>;
 
 export interface IssueTokenOptions {
   action: string;
@@ -23,7 +26,7 @@ export interface VerificationResult {
   claims?: CapabilityClaims;
 }
 
-const TOKEN_SECRET = config.CAPABILITY_SECRET || "sentinel-local-dev-secret-32-chars-min";
+const TOKEN_SECRET = config.CAPABILITY_SECRET;
 
 export function issueCapabilityToken(options: IssueTokenOptions): string {
   const nonce = crypto.randomUUID();
@@ -35,7 +38,7 @@ export function issueCapabilityToken(options: IssueTokenOptions): string {
     scope: options.scope,
     nonce,
     expiresAt,
-    maxAmount: options.maxAmount,
+    ...(options.maxAmount !== undefined ? { maxAmount: options.maxAmount } : {}),
   };
 
   const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
@@ -52,11 +55,16 @@ export async function verifyCapabilityToken(
   expectedAction: string,
   requestedAmount?: number
 ): Promise<VerificationResult> {
-  if (!rawToken || !rawToken.includes(".")) {
+  if (typeof rawToken !== "string" || rawToken.trim().length === 0) {
     return { valid: false, error: "Malformed capability token format" };
   }
 
-  const [payloadBase64, providedSignature] = rawToken.split(".");
+  const parts = rawToken.split(".");
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    return { valid: false, error: "Malformed capability token format" };
+  }
+
+  const [payloadBase64, providedSignature] = parts;
 
   // 1. Constant-time signature verification
   const expectedSignature = crypto
@@ -74,13 +82,19 @@ export async function verifyCapabilityToken(
     return { valid: false, error: "Invalid cryptographic capability signature" };
   }
 
-  // 2. Decode claims
-  let claims: CapabilityClaims;
+  // 2. Decode and strictly validate claims (fail-closed)
+  let rawClaims: unknown;
   try {
-    claims = JSON.parse(Buffer.from(payloadBase64, "base64url").toString("utf8"));
+    rawClaims = JSON.parse(Buffer.from(payloadBase64, "base64url").toString("utf8"));
   } catch {
     return { valid: false, error: "Failed to deserialize token claims payload" };
   }
+
+  const parsedClaims = CapabilityClaimsSchema.safeParse(rawClaims);
+  if (!parsedClaims.success) {
+    return { valid: false, error: "Malformed capability token claims payload" };
+  }
+  const claims = parsedClaims.data;
 
   // 3. Expiration verification
   const currentTimestamp = Math.floor(Date.now() / 1000);
@@ -98,16 +112,21 @@ export async function verifyCapabilityToken(
   }
 
   // 5. Amount limit ceiling check
-  if (
-    requestedAmount !== undefined &&
-    claims.maxAmount !== undefined &&
-    requestedAmount > claims.maxAmount
-  ) {
-    return {
-      valid: false,
-      error: `Token amount limit exceeded: max authorized is ${claims.maxAmount}, requested ${requestedAmount}`,
-      claims,
-    };
+  if (requestedAmount !== undefined) {
+    if (!Number.isFinite(requestedAmount) || requestedAmount < 0) {
+      return {
+        valid: false,
+        error: "Invalid requested amount: must be a finite non-negative number",
+        claims,
+      };
+    }
+    if (claims.maxAmount !== undefined && requestedAmount > claims.maxAmount) {
+      return {
+        valid: false,
+        error: `Token amount limit exceeded: max authorized is ${claims.maxAmount}, requested ${requestedAmount}`,
+        claims,
+      };
+    }
   }
 
   // 6. Nonce replay check

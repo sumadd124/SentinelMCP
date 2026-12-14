@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
@@ -8,8 +7,8 @@ import {
   McpError,
 } from "@modelcontextprotocol/sdk/types.js";
 import { ToolRegistry } from "../tools/registry.js";
-import { verifyCapabilityToken } from "../security/capability.js";
-import { guardrailProvider } from "../security/guardrail.js";
+import { PolicyEnforcer } from "../security/policy.js";
+import { TransactionLedger } from "../ledger/transactions.js";
 import { broadcaster, logger } from "../telemetry/events.js";
 import type { ToolDefinition, ToolExecutionContext } from "../tools/types.js";
 
@@ -86,79 +85,79 @@ export async function startStdioServer(): Promise<void> {
       );
     }
 
-    broadcaster.emit("telemetry", {
+    const normalizedArgs: Record<string, unknown> = { ...rawArgs };
+    if (
+      typeof normalizedArgs.capability_token !== "string" &&
+      typeof normalizedArgs._capabilityToken === "string"
+    ) {
+      normalizedArgs.capability_token = normalizedArgs._capabilityToken;
+    }
+
+    const txId = await TransactionLedger.createTransaction("stdio-client");
+
+    broadcaster.broadcast({
       type: "TOOL_REQUEST",
-      tool: name,
-      params: rawArgs,
-      timestamp: new Date().toISOString(),
+      toolName: name,
+      transactionId: txId,
+      params: normalizedArgs,
     });
 
-    // Guardrail Check
-    const stringifiedArgs = JSON.stringify(rawArgs);
-    const assessment = await guardrailProvider.inspectText(stringifiedArgs);
+    const verdict = await PolicyEnforcer.evaluate(
+      tool.name,
+      tool.policy,
+      normalizedArgs,
+      txId
+    );
 
-    if (!assessment.allowed) {
-      broadcaster.emit("telemetry", {
+    if (!verdict.authorized) {
+      await TransactionLedger.failTransaction(txId, verdict.reason || "Policy denied");
+      broadcaster.broadcast({
         type: "TOOL_VERDICT",
-        tool: name,
+        toolName: name,
+        transactionId: txId,
         verdict: "BLOCKED",
-        reason: assessment.reason || "Guardrail policy violation",
-        timestamp: new Date().toISOString(),
+        reason: verdict.reason || "Policy violation",
       });
       return {
         content: [
           {
             type: "text",
-            text: `[SECURITY BLOCK] SentinelMCP intercepted invocation: ${assessment.reason || "Guardrail violation"}`,
+            text: `[SENTINEL_GATEWAY_DENIED] ${verdict.reason || "Policy violation"}`,
           },
         ],
         isError: true,
       };
     }
 
-    // Token Capability Check for sensitive operations
-    if (tool.policy.requiresCapabilityToken) {
-      const token = typeof rawArgs._capabilityToken === "string" ? rawArgs._capabilityToken : "";
-      const requestedAmount = typeof rawArgs.amount === "number" ? rawArgs.amount : undefined;
-
-      const verified = await verifyCapabilityToken(token, name, requestedAmount);
-
-      if (!verified.valid) {
-        broadcaster.emit("telemetry", {
-          type: "TOOL_VERDICT",
-          tool: name,
-          verdict: "BLOCKED",
-          reason: `Invalid or missing capability token: ${verified.error}`,
-          timestamp: new Date().toISOString(),
-        });
-        return {
-          content: [
-            {
-              type: "text",
-              text: `[CAPABILITY DENIED] SentinelMCP requires a valid signed capability token to execute "${name}". Error: ${verified.error}`,
-            },
-          ],
-          isError: true,
-        };
-      }
+    const parsedArgs = tool.schema.safeParse(normalizedArgs);
+    if (!parsedArgs.success) {
+      const schemaError = `Malformed tool payload for "${name}": ${parsedArgs.error.issues
+        .map((i) => `${i.path.join(".") || "root"}: ${i.message}`)
+        .join("; ")}`;
+      await TransactionLedger.failTransaction(txId, schemaError);
+      return {
+        content: [{ type: "text", text: `[SENTINEL_GATEWAY_DENIED] ${schemaError}` }],
+        isError: true,
+      };
     }
 
-    broadcaster.emit("telemetry", {
+    broadcaster.broadcast({
       type: "TOOL_VERDICT",
-      tool: name,
+      toolName: name,
+      transactionId: txId,
       verdict: "ALLOWED",
-      timestamp: new Date().toISOString(),
     });
 
-    // Create execution context
     const context: ToolExecutionContext = {
-      transactionId: crypto.randomUUID(),
+      transactionId: txId,
       clientId: "stdio-client",
       timestamp: new Date().toISOString(),
     };
 
     try {
-      const result = await tool.handler(rawArgs as any, context);
+      const result = await tool.handler(parsedArgs.data as any, context);
+      await TransactionLedger.recordStepSuccess(txId, tool.name, normalizedArgs, result);
+      await TransactionLedger.completeTransaction(txId);
       return {
         content: [
           {
@@ -169,11 +168,12 @@ export async function startStdioServer(): Promise<void> {
       };
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
+      await TransactionLedger.failTransaction(txId, message);
       return {
         content: [
           {
             type: "text",
-            text: `Tool execution error: ${message}`,
+            text: `[SENTINEL_EXECUTION_FAILED_ROLLED_BACK] ${message}`,
           },
         ],
         isError: true,

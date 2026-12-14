@@ -12,6 +12,34 @@ import {
   ShieldCheck,
 } from "lucide-react";
 
+const SENSITIVE_KEY_RE =
+  /^(capability_token|_capabilitytoken|token|secret|password|authorization|apikey|api_key|authtoken|auth_token)$/i;
+
+function redactObject(value: unknown): unknown {
+  if (value === null || value === undefined) return value;
+  if (Array.isArray(value)) return value.map(redactObject);
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = SENSITIVE_KEY_RE.test(k) ? "[REDACTED]" : redactObject(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+function redactPayloadForDisplay(raw: string): string {
+  try {
+    const parsed = JSON.parse(raw);
+    return JSON.stringify(redactObject(parsed));
+  } catch {
+    return raw.replace(
+      /("?(?:capability_token|_capabilityToken|token|secret|password|authorization|api_?key|auth_?token)"?\s*:\s*)"[^"]*"/gi,
+      '$1"[REDACTED]"'
+    );
+  }
+}
+
 export default function ForensicsPage() {
   const {
     transactions,
@@ -246,7 +274,7 @@ export default function ForensicsPage() {
                               Input Payload
                             </span>
                             <pre className="mt-1 max-h-24 overflow-auto rounded border border-[#edf0f5] bg-white p-2 font-mono text-[10px] text-[#465066]">
-                              {step.input_payload}
+                              {redactPayloadForDisplay(step.input_payload)}
                             </pre>
                           </div>
                           {step.output_payload && (
@@ -255,7 +283,7 @@ export default function ForensicsPage() {
                                 Output Snapshot
                               </span>
                               <pre className="mt-1 max-h-24 overflow-auto rounded border border-[#edf0f5] bg-white p-2 font-mono text-[10px] text-[#465066]">
-                                {step.output_payload}
+                                {redactPayloadForDisplay(step.output_payload)}
                               </pre>
                             </div>
                           )}

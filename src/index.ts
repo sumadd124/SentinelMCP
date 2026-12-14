@@ -21,9 +21,33 @@ export async function buildApp(): Promise<FastifyInstance> {
     bodyLimit: 1048576,
   });
 
-  // 1. Cross-Origin Resource Sharing
+  // 1. Cross-Origin Resource Sharing (allowlist + local dev origins)
+  const extraOrigins = (process.env.ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((o) => o.trim())
+    .filter(Boolean);
+
+  const isAllowedOrigin = (origin?: string): boolean => {
+    if (!origin) return true;
+    if (
+      origin.startsWith("http://localhost:") ||
+      origin.startsWith("http://127.0.0.1:") ||
+      origin === "https://sentinel-mcp-chi.vercel.app" ||
+      extraOrigins.includes(origin)
+    ) {
+      return true;
+    }
+    return false;
+  };
+
   await app.register(cors, {
-    origin: true,
+    origin: (origin, cb) => {
+      if (isAllowedOrigin(origin)) {
+        cb(null, true);
+        return;
+      }
+      cb(new Error("Origin not allowed by SentinelMCP CORS policy"), false);
+    },
     credentials: true,
     methods: ["GET", "POST", "OPTIONS"],
   });
@@ -144,6 +168,15 @@ export async function buildApp(): Promise<FastifyInstance> {
       };
     }
 
+    if (!args || typeof args !== "object" || Array.isArray(args)) {
+      return {
+        authorized: false,
+        verdict: "BLOCKED" as const,
+        reason: "Malformed payload: tool arguments must be a JSON object",
+        transactionId: existingTransactionId || "none",
+      };
+    }
+
     const txId =
       existingTransactionId ||
       (await TransactionLedger.createTransaction("dashboard-lab"));
@@ -204,6 +237,31 @@ export async function buildApp(): Promise<FastifyInstance> {
       };
     }
 
+    const parsedArgs = tool.schema.safeParse(args);
+    if (!parsedArgs.success) {
+      const schemaError = `Malformed tool payload for '${tool.name}': ${parsedArgs.error.issues
+        .map((i) => `${i.path.join(".") || "root"}: ${i.message}`)
+        .join("; ")}`;
+
+      broadcaster.broadcast({
+        type: "TOOL_VERDICT",
+        toolName: tool.name,
+        transactionId: txId,
+        verdict: "BLOCKED",
+        reason: schemaError,
+        params: args,
+      });
+
+      await TransactionLedger.failTransaction(txId, schemaError);
+
+      return {
+        authorized: false,
+        verdict: "BLOCKED" as const,
+        reason: schemaError,
+        transactionId: txId,
+      };
+    }
+
     broadcaster.broadcast({
       type: "TOOL_VERDICT",
       toolName: tool.name,
@@ -219,7 +277,7 @@ export async function buildApp(): Promise<FastifyInstance> {
         clientId: "dashboard-lab",
         timestamp: new Date().toISOString(),
       };
-      const result = await tool.handler(args as any, context);
+      const result = await tool.handler(parsedArgs.data as any, context);
       await TransactionLedger.recordStepSuccess(txId, tool.name, args, result);
 
       if (autoCompleteTransaction) {
@@ -742,14 +800,19 @@ export async function buildApp(): Promise<FastifyInstance> {
     return reply.status(400).send({ error: "Invalid scenarioId" });
   });
 
-  // 9. Telemetry SSE Endpoint with Direct CORS Injection
+  // 9. Telemetry SSE Endpoint with Allowlisted CORS
   app.get("/sse", async (request, reply) => {
+    const origin = request.headers.origin;
+    if (origin && !isAllowedOrigin(origin)) {
+      return reply.status(403).send({ error: "Origin not allowed by SentinelMCP CORS policy" });
+    }
+
     reply.hijack();
 
-    const origin = request.headers.origin || "*";
-
-    reply.raw.setHeader("Access-Control-Allow-Origin", origin);
-    reply.raw.setHeader("Access-Control-Allow-Credentials", "true");
+    if (origin) {
+      reply.raw.setHeader("Access-Control-Allow-Origin", origin);
+      reply.raw.setHeader("Access-Control-Allow-Credentials", "true");
+    }
     reply.raw.setHeader(
       "Access-Control-Allow-Headers",
       "Content-Type, Authorization"

@@ -1,0 +1,49 @@
+# ==============================================================================
+# SentinelMCP Gateway — Configuration Template (NO REAL SECRETS)
+# ==============================================================================
+# Copy to .env inside your SentinelMCP installation and replace placeholder
+# values before starting the gateway.
+
+# Server Network Configuration
+PORT=3001
+HOST=127.0.0.1
+NODE_ENV=development
+LOG_LEVEL=info
+
+# Optional comma-separated CORS allowlist (in addition to localhost/127.0.0.1)
+# ALLOWED_ORIGINS=https://your-dashboard.example.com
+
+# HMAC-SHA256 Capability Token Signing Secret (REQUIRED: minimum 32 characters)
+# Generate securely with:
+#   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+CAPABILITY_SECRET=replace_with_64_character_hex_secret_generated_via_crypto
+
+# Dual-Tier Content Guardrails
+# Set BEDROCK_ENABLED=false for deterministic local regex guardrails.
+# Set BEDROCK_ENABLED=true and provide AWS credentials + Guardrail ID for cloud mode.
+BEDROCK_ENABLED=false
+AWS_REGION=us-east-1
+BEDROCK_GUARDRAIL_ID=
+BEDROCK_GUARDRAIL_VERSION=DRAFT
+
+# Persistence (Local SQLite by default; set TURSO_* for remote libSQL)
+DATABASE_PATH=./data/sentinel_ledger.db
+# TURSO_DATABASE_URL=libsql://your-database.turso.io
+# TURSO_AUTH_TOKEN=replace_with_your_turso_auth_token
+
+# ==============================================================================
+# MCP Client Configuration Example (e.g. claude_desktop_config.json)
+# ==============================================================================
+# {
+#   "mcpServers": {
+#     "sentinelmcp": {
+#       "command": "node",
+#       "args": ["/absolute/path/to/SentinelMCP/dist/cli.js", "stdio"],
+#       "env": {
+#         "CAPABILITY_SECRET": "replace_with_64_character_hex_secret_generated_via_crypto",
+#         "BEDROCK_ENABLED": "false",
+#         "DATABASE_PATH": "/absolute/path/to/SentinelMCP/data/sentinel_ledger.db"
+#       }
+#     }
+#   }
+# }

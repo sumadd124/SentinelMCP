@@ -9,6 +9,8 @@
   --border: #e7e9f0;
   --primary: #7047eb;
   --primary-soft: #f0ebff;
+  --font-geist-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-geist-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 @theme inline {
