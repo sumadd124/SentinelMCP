@@ -1,8 +1,11 @@
 # ==============================================================================
-# SentinelMCP Gateway — Configuration Template (NO REAL SECRETS)
+# SentinelMCP — Sample Configuration Template (NO REAL SECRETS)
 # ==============================================================================
-# Copy to .env inside your SentinelMCP installation and replace placeholder
-# values before starting the gateway.
+# Use this safe template to test the bundled standalone scanner immediately:
+#   node scripts/scanner.mjs --mode config --config config/config.example --format text
+#
+# It also documents the environment variables audited by the scanner for
+# separate SentinelMCP Gateway deployments (not bundled in this Skill).
 
 # Server Network Configuration
 PORT=3001
@@ -32,17 +35,17 @@ DATABASE_PATH=./data/sentinel_ledger.db
 # TURSO_AUTH_TOKEN=replace_with_your_turso_auth_token
 
 # ==============================================================================
-# MCP Client Configuration Example (e.g. claude_desktop_config.json)
+# MCP Client JSON Configuration Reference (also supported by --mode config)
 # ==============================================================================
 # {
 #   "mcpServers": {
 #     "sentinelmcp": {
 #       "command": "node",
-#       "args": ["/absolute/path/to/SentinelMCP/dist/cli.js", "stdio"],
+#       "args": ["/absolute/path/to/gateway/dist/cli.js", "stdio"],
 #       "env": {
 #         "CAPABILITY_SECRET": "replace_with_64_character_hex_secret_generated_via_crypto",
 #         "BEDROCK_ENABLED": "false",
-#         "DATABASE_PATH": "/absolute/path/to/SentinelMCP/data/sentinel_ledger.db"
+#         "DATABASE_PATH": "/absolute/path/to/data/sentinel_ledger.db"
 #       }
 #     }
 #   }

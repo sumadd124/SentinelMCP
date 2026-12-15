@@ -69,7 +69,7 @@ export function inspectToolPayload(payload) {
           severity: rule.severity,
           category: "guardrail",
           message: `${rule.label} detected in field '${field.path}'.`,
-          remediation: "Sanitize untrusted input; SentinelMCP will block this invocation.",
+          remediation: "This scanner reports findings but does not enforce runtime blocking. Sanitize or reject untrusted input before passing it to an MCP tool.",
         });
       }
     }

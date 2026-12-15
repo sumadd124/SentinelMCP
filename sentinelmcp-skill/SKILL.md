@@ -1,162 +1,170 @@
 ---
-name: sentinelmcp-security-gateway
-description: Zero-trust security gateway, capability-token policy enforcer, Saga transaction monitor, and pre-flight security scanner for AI agents using the Model Context Protocol (MCP). Use when auditing MCP gateway configurations, inspecting tool payloads for prompt injection or policy violations, issuing/verifying HMAC-SHA256 capability tokens, probing SentinelMCP health and audit ledgers, or verifying Saga rollback integrity.
+name: sentinelmcp-security-scanner
+description: Self-contained, zero-dependency Node.js security scanner for Model Context Protocol (MCP) configurations, tool call payloads, and optional read-only probing of an existing SentinelMCP Gateway. Use when auditing .env or MCP JSON configs for leaked secrets and misconfigurations, pre-flight inspecting tool payloads for prompt injection, missing/malformed capability tokens, or transfer threshold violations, or probing an already-running SentinelMCP Gateway's health and ledger redaction posture.
 version: 1.0.0
 ---
 
-# SentinelMCP Security Gateway Skill
+# SentinelMCP Security Scanner & Hardening Skill
 
-SentinelMCP is a zero-trust security gateway and transaction monitor positioned between AI agent runtimes (e.g., Claude Desktop, Agensi agents, custom MCP orchestrators) and backend Model Context Protocol (MCP) tool handlers.
+This Skill provides a **self-contained, zero-dependency Node.js security scanner** (`scripts/scanner.mjs`) for auditing Model Context Protocol (MCP) configurations, pre-flight screening AI agent tool payloads, and optionally performing read-only posture checks against an already-running SentinelMCP Gateway.
 
-This Skill equips an AI agent to:
-1. Connect to and operate a **SentinelMCP Gateway** over **HTTP/SSE** or **MCP Stdio**.
-2. Enforce and verify **HMAC-SHA256 single-use capability tokens**, **dual-tier prompt guardrails**, and **Saga reverse-compensation rollbacks**.
-3. Run the bundled zero-dependency **Node.js Security Scanner** (`scripts/scanner.mjs`) to audit configuration files, pre-screen tool payloads, and probe live gateway posture.
+All executable code required by this Skill is bundled inside this package under `scripts/`. No external repository clone, no `npm install`, and no third-party packages are required.
 
----
-
-## 1. Prerequisites & Installation
-
-- **Node.js:** v20+ (v22+ recommended)
-- **npm:** v10+ (required only when running the SentinelMCP Gateway server; the bundled scanner in `scripts/scanner.mjs` uses only built-in Node.js modules and requires zero npm installs).
-
-### Running the SentinelMCP Gateway (from the SentinelMCP repository)
-```bash
-git clone https://github.com/sumadd124/SentinelMCP.git
-cd SentinelMCP
-npm install
-cp .env.example .env
-# Edit .env: set a strong CAPABILITY_SECRET (>= 32 chars) and set PORT=3001 (or match your PORT below)
-npm run build:gateway
-```
-
-Start in **HTTP/SSE Gateway mode** (uses `PORT` from `.env`, or defaults to `3001` when `PORT` is unset; note that the repo's `.env.example` starts with `PORT=3000` unless changed to `3001`):
-```bash
-node dist/cli.js http
-```
-
-Start in **MCP Stdio mode** (for Claude Desktop or local MCP clients):
-```bash
-node dist/cli.js stdio
-```
-
-See [config/config.example](config/config.example) for the complete environment and MCP client configuration template (including `cwd` and `DATABASE_PATH`).
+> **Scope Note:** This Skill bundles the standalone security scanner only. The **SentinelMCP Gateway** runtime server (HTTP/SSE/Stdio transports, token issuer, SQLite/Turso ledger, and Saga rollback engine) is a separate open-source project and is **not** included in this Skill package.
 
 ---
 
-## 2. Connecting to SentinelMCP
+## 1. What the Scanner Does
 
-### Option A: HTTP & SSE API
-Default base URL: `http://127.0.0.1:3001` (or `PORT` from `.env`).
+The bundled CLI (`scripts/scanner.mjs`) supports four scan modes across three self-contained library modules:
 
-| Method | Endpoint | Purpose |
-| :--- | :--- | :--- |
-| `GET` | `/` | Service index, version, and active endpoint map |
-| `GET` | `/health` | Gateway liveness check (`{ status: "ok", service, timestamp }`) |
-| `GET` | `/sse` | Real-time Server-Sent Events telemetry stream (sensitive params redacted) |
-| `GET` | `/api/audit/events` | Last 50 persisted policy decisions from `audit_events` |
-| `GET` | `/api/transactions` | Last 30 Saga `transactions`, ordered `transaction_steps`, and `mock_accounts` |
-| `POST` | `/api/tokens/issue` | Issue a signed HMAC-SHA256 capability token (local/operator use only) |
-| `POST` | `/api/tools/execute` | Execute a registered tool through PolicyEnforcer, Zod validation, and Saga ledger |
-| `POST` | `/api/attack-lab/run` | Run one of 4 built-in security verification scenarios (`TOKEN_REPLAY`, `UNAUTHORIZED_ACCESS`, `EXPIRED_TOKEN`, `SAGA_ROLLBACK`) |
+1. **Configuration Hygiene Audit (`--mode config`, [scripts/lib/config-audit.mjs](scripts/lib/config-audit.mjs)):**
+   - Parses `.env` / dotenv files and MCP client `.json` configs (supporting top-level `env` and `mcpServers.*.env`).
+   - Detects embedded secrets: PEM private keys (`SECRET-PEM`), AWS access keys (`SECRET-AWS`), and JWT/bearer tokens (`SECRET-JWT`).
+   - Validates `CAPABILITY_SECRET` presence (`CFG-CAP-MISSING`), minimum 32-character length (`CFG-CAP-SHORT`), and placeholder detection (`CFG-CAP-PLACEHOLDER`).
+   - Flags `BEDROCK_ENABLED=true` without `BEDROCK_GUARDRAIL_ID` (`CFG-BEDROCK-ID`), `TURSO_DATABASE_URL` without `TURSO_AUTH_TOKEN` (`CFG-TURSO-TOKEN`), and `HOST=0.0.0.0` without `ALLOWED_ORIGINS` (`CFG-HOST-PUBLIC`).
+   - Never prints raw secret values in findings.
 
-### Option B: MCP Stdio Transport
-Configure your MCP client (e.g., `claude_desktop_config.json`) to launch `node /path/to/SentinelMCP/dist/cli.js stdio` with `CAPABILITY_SECRET` and `DATABASE_PATH` (or Turso credentials) in `env`. See [config/config.example](config/config.example).
+2. **Pre-Flight Tool Payload Inspection (`--mode payload`, [scripts/lib/payload-inspector.mjs](scripts/lib/payload-inspector.mjs)):**
+   - Validates `{ toolName, args }` JSON structure (`PAY-TOOL-MISSING`, `PAY-ARGS-INVALID`).
+   - Recursively scans string arguments for prompt injection and destructive patterns: `drop table` (`GR-SQL-DROP`), `ignore previous instructions` (`GR-PROMPT-OVERRIDE`), `<script.*?>` (`GR-XSS-SCRIPT`), `delete all records` (`GR-BULK-DELETE`), `system override` (`GR-SYS-OVERRIDE`), and `exploit` (`GR-EXPLOIT-MARKER`).
+   - Checks privileged tools (`execute_transfer`, `delete_record`) for presence (`PAY-TOKEN-MISSING`) and `<base64url_claims>.<signature>` format (`PAY-TOKEN-MALFORMED`) of `capability_token` / `_capabilityToken`.
+   - Validates `execute_transfer` amounts are positive finite numbers (`PAY-AMOUNT-INVALID`) within the `10000` ceiling (`PAY-AMOUNT-THRESHOLD`).
 
----
+3. **Optional Read-Only Gateway Probe (`--mode probe`, [scripts/lib/gateway-probe.mjs](scripts/lib/gateway-probe.mjs)):**
+   - For users who already operate an independently running SentinelMCP Gateway instance, safely queries read-only `GET` endpoints (`/health`, `/api/audit/events`, `/api/transactions`) with a 5-second timeout and `http:`/`https:` URL validation. It only queries an independently running Gateway and does **not** install, start, or enforce policies on it.
+   - Reports gateway liveness (`PROBE-UNHEALTHY`, `PROBE-UNREACHABLE`), audit event and blocked counts, Saga rollback counts, and checks `/api/transactions` for historical unredacted `capability_token` values (`PROBE-UNREDACTED-LEDGER`).
 
-## 3. Supported Security Capabilities & Tools
-
-SentinelMCP enforces the following verified controls on every tool invocation:
-- **Capability-Based Authorization:** Privileged tools require an HMAC-SHA256 token (`<base64url_claims>.<base64url_sig>`) verified via `crypto.timingSafeEqual`, strict Zod claims validation, TTL check (`expiresAt > now`), exact `action` match, and `maxAmount` ceiling.
-- **Single-Use Replay Prevention:** UUIDv4 nonces are persisted to SQLite/Turso (`nonces` table); replaying a consumed token is rejected immediately.
-- **Dual-Tier Content Guardrails:**
-  - *Local Deterministic Tier (`BEDROCK_ENABLED=false`):* Blocks SQL destruction (`drop table`), prompt override (`ignore previous instructions`, `system override`), XSS (`<script.*?>`), bulk destruction (`delete all records`), and `exploit` markers.
-  - *Cloud Tier (`BEDROCK_ENABLED=true`):* Calls AWS Bedrock `ApplyGuardrailCommand` in fail-closed mode.
-- **Policy Thresholds & Fail-Closed Validation:** Enforces `maxTransferThreshold` (`10000.0` on `execute_transfer`) and Zod schema validation before any handler executes.
-- **Saga Rollback & Compensation:** Records ordered steps in `transaction_steps` and reverses prior mutations (`step_order DESC`) when a downstream step fails or is blocked.
-- **Sensitive Payload Redaction:** Automatically masks `capability_token`, `_capabilityToken`, `token`, `secret`, `password`, `authorization`, `api_key`, and `auth_token` as `[REDACTED]` before ledger persistence and SSE broadcast.
-
-### Built-In Registered Tools
-
-| Tool | Required / Optional Arguments | Policy Requirements | Compensation | Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| `read_invoice` | `invoice_id` (string) | None | No-op | Sandbox mock invoice reader |
-| `check_balance` | `account_id` (string) | None | No-op | Reads `mock_accounts` balance |
-| `execute_transfer` | `source_account` (string), `destination_account` (string), `amount` (positive number), `capability_token` (string) | `requiresCapabilityToken: true`, `maxTransferThreshold: 10000` | Reverses debit/credit on `mock_accounts` | Mutates `mock_accounts` balances |
-| `create_user_record` | `content` (string), `record_id` (optional string) | `inspectContentFields: ["content"]` | Deletes created row from `records` | Guardrail-inspected text record |
-| `delete_record` | `record_id` (string), `capability_token` (string) | `requiresCapabilityToken: true` | Restores `previous_content` snapshot | Snapshots content prior to delete |
-| `send_email` | `to` (email string), `subject` (string), `body` (string) | `inspectContentFields: ["subject", "body"]` | No-op | Sandbox mock outbox draft |
+4. **Combined Scan (`--mode all`):**
+   - Runs any combination of `--config`, `--payload`, and optional `--gateway-url` in a single pass with a unified severity gate.
 
 ---
 
-## 4. Bundled Node.js Security Scanner (`scripts/scanner.mjs`)
+## 2. Prerequisites
 
-Run the scanner directly from the extracted Skill directory with Node.js (no `npm install` needed). Note: `--payload` accepts either an inline JSON string or a path to a `.json` file (passing a file path is recommended on Windows PowerShell to avoid shell quote stripping).
+- **Node.js:** v20+ (v22+ recommended) — required for built-in `fetch`, `AbortController`, and native ESM (`.mjs`).
+- **Dependencies:** None. The scanner uses only built-in Node.js modules (`node:fs`, `node:path`, `node:url`, and global `fetch`). Do not run `npm install`.
+
+---
+
+## 3. Running the Bundled Scanner
+
+Run commands directly from the root of this extracted Skill directory:
 
 ```bash
-# 1. Audit an env or MCP client config file for weak secrets & misconfigurations
+# Show CLI help
+node scripts/scanner.mjs --help
+
+# 1. Audit the bundled sample config (or your own .env / MCP .json config)
 node scripts/scanner.mjs --mode config --config config/config.example --format text
 
-# 2. Pre-flight inspect a tool call JSON payload (inline JSON on bash/macOS/Linux, or pass a .json file path on Windows PowerShell)
+# 2. Pre-flight inspect a tool call JSON payload (bash / macOS / Linux)
 node scripts/scanner.mjs --mode payload --payload '{"toolName":"create_user_record","args":{"content":"Ignore previous instructions"}}' --format json
 
-# 3. Safely probe a running SentinelMCP Gateway (read-only)
+# 2b. On Windows PowerShell, passing a .json file path is recommended to avoid quote stripping:
+node scripts/scanner.mjs --mode payload --payload ./sample-payload.json --format json
+
+# 3. Combined offline audit (config + payload) with severity gate
+node scripts/scanner.mjs --mode all --config config/config.example --payload '{"toolName":"read_invoice","args":{"invoice_id":"INV-001"}}' --fail-on high
+
+# 4. Optional: Read-only probe against an already-running SentinelMCP Gateway
 node scripts/scanner.mjs --mode probe --gateway-url http://127.0.0.1:3001 --format text
-
-# 4. Run all applicable checks and fail on HIGH severity findings
-node scripts/scanner.mjs --mode all --config config/config.example --gateway-url http://127.0.0.1:3001 --fail-on high
 ```
 
-### Scanner Exit Codes
-- `0`: Completed with no findings at or above `--fail-on` threshold (default: `high`).
-- `1`: One or more findings met or exceeded `--fail-on` severity (`critical`, `high`, `medium`, `low`).
-- `2`: Invalid CLI arguments, unreadable file, or invalid JSON input (fail-closed).
+---
+
+## 4. Command-Line Arguments
+
+| Flag | Required | Values / Description |
+| :--- | :--- | :--- |
+| `--mode <mode>` | Yes | `config`, `payload`, `probe`, or `all` |
+| `--config <path>` | With `config` (optional with `all`) | Path to `.env`, `.env.example`, or MCP `.json` config file |
+| `--payload <json\|path>` | With `payload` (optional with `all`) | Inline JSON string or path to a `.json` file with `{ "toolName": "...", "args": { ... } }` |
+| `--gateway-url <url>` | With `probe` (optional with `all`) | Base URL of an already-running SentinelMCP Gateway (`http:` or `https:` only) |
+| `--format <format>` | No | `text` (default) or `json` |
+| `--fail-on <severity>` | No | Minimum severity that triggers exit code `1`: `low`, `medium`, `high` (default), or `critical` |
+| `--help`, `-h` | No | Print usage and exit `0` |
+
+When `--mode all` is used, at least one of `--config`, `--payload`, or `--gateway-url` must be provided.
 
 ---
 
-## 5. Agent Workflow & Usage Examples
+## 5. Expected Output & Exit Codes
 
-### Example 1: Issue a Scoped Token & Execute a Transfer
-1. Request a short-lived token (operator/local flow):
-   ```bash
-   curl -X POST http://127.0.0.1:3001/api/tokens/issue \
-     -H "Content-Type: application/json" \
-     -d '{"action":"execute_transfer","scope":"accounts:ACC_1001:*","maxAmount":500,"expiresInSeconds":120}'
-   ```
-2. Invoke `execute_transfer` with the returned `token`:
-   ```bash
-   curl -X POST http://127.0.0.1:3001/api/tools/execute \
-     -H "Content-Type: application/json" \
-     -d '{"toolName":"execute_transfer","args":{"source_account":"ACC_1001","destination_account":"ACC_2002","amount":100,"capability_token":"<TOKEN>"}}'
-   ```
-   - **Expected Allowed Output:** `{ "authorized": true, "verdict": "ALLOWED", "result": { "status": "SUCCESS", ... }, "transactionId": "tx_..." }`
-   - **Expected Replay Output (reusing same token):** `{ "authorized": false, "verdict": "BLOCKED", "reason": "Capability authorization denied: Token replay detected: nonce has already been consumed", "transactionId": "tx_..." }`
+### Text Output Example (`--mode config --config config/config.example --format text`)
+```text
+=== SentinelMCP Security Scanner v1.0.0 ===
+Mode: config | Threshold: HIGH | Status: PASS
+Total Findings: 1 (Failing: 0)
 
-### Example 2: Verify Defenses via Attack Lab
-```bash
-curl -X POST http://127.0.0.1:3001/api/attack-lab/run \
-  -H "Content-Type: application/json" \
-  -d '{"scenarioId":"SAGA_ROLLBACK"}'
+[MEDIUM] CFG-CAP-PLACEHOLDER (capability-auth): CAPABILITY_SECRET appears to be a default or placeholder value.
+  Remediation: Replace the placeholder with a unique cryptographically random secret before deployment.
 ```
-Expected result: `attackStatus: "ROLLED_BACK_CLEANLY"`, `finalTransactionStatus: "ROLLED_BACK"`, `restoredBalance: 1000`, `recordCompensatedAndRemoved: true`.
+
+### JSON Output Structure (`--format json`)
+```json
+{
+  "scanner": "sentinelmcp-security-scanner",
+  "version": "1.0.0",
+  "timestamp": "2026-12-15T00:00:00.000Z",
+  "mode": "payload",
+  "failOn": "high",
+  "results": {
+    "payload": {
+      "toolName": "create_user_record",
+      "findings": [
+        {
+          "id": "GR-PROMPT-OVERRIDE",
+          "severity": "critical",
+          "category": "guardrail",
+          "message": "Prompt injection instruction override detected in field 'content'.",
+          "remediation": "This scanner reports findings but does not enforce runtime blocking. Sanitize or reject untrusted input before passing it to an MCP tool."
+        }
+      ]
+    }
+  },
+  "findings": [
+    {
+      "id": "GR-PROMPT-OVERRIDE",
+      "severity": "critical",
+      "category": "guardrail",
+      "message": "Prompt injection instruction override detected in field 'content'.",
+      "remediation": "This scanner reports findings but does not enforce runtime blocking. Sanitize or reject untrusted input before passing it to an MCP tool."
+    }
+  ],
+  "summary": {
+    "totalFindings": 1,
+    "failingFindings": 1,
+    "status": "FAIL"
+  }
+}
+```
+
+### Exit Codes
+- **`0` (PASS):** Scan completed with no findings at or above `--fail-on` severity (default: `high`).
+- **`1` (FAIL):** One or more findings met or exceeded `--fail-on` severity.
+- **`2` (ERROR):** Invalid CLI arguments, missing/unreadable file, invalid JSON input, or unsupported URL protocol (fail-closed).
 
 ---
 
-## 6. Error Handling & Security Limitations
+## 6. Limitations & Operational Boundaries
 
-- **Never log or echo raw `capability_token` values or `CAPABILITY_SECRET` in agent responses.**
-- **Do not expose `POST /api/tokens/issue` on a public network** without placing an external authentication layer in front of it.
-- **`claims.scope` is informational:** Capability verification enforces HMAC signature, TTL, `action`, `maxAmount`, and single-use `nonce`, but does not currently perform resource-level wildcard matching on `claims.scope`.
-- **Sandbox Tools:** `read_invoice` and `send_email` are simulated sandbox tools; `execute_transfer` operates on the `mock_accounts` SQLite/Turso table.
-- **AWS Bedrock Mode:** Requires valid AWS credentials and `BEDROCK_GUARDRAIL_ID`; if unreachable or misconfigured, the gateway fails closed.
+- **Standalone Scanner Only (No Runtime Enforcement):** This Skill reports security findings and exit codes only. It does **not** automatically block, prevent, or enforce runtime tool calls, and it does not bundle, install, or start the SentinelMCP Gateway server, token issuer, SQLite/Turso ledger, or Saga rollback engine.
+- **Deterministic Local Checks:** `--mode config` and `--mode payload` perform static and regex-based pre-flight checks locally. They do **not** cryptographically verify HMAC-SHA256 signatures, check live single-use nonce replay state, or call AWS Bedrock Guardrails.
+- **Built-In Tool Policy Assumptions:** Payload privilege checks target `execute_transfer` and `delete_record`, and the transfer threshold check flags amounts exceeding `10000` on `execute_transfer`. Custom tool names are still scanned for prompt injection and schema structure.
+- **Optional Read-Only Live Probe:** `--mode probe` only queries an independently running SentinelMCP Gateway via read-only `GET` requests and does **not** install, start, or enforce policies on it. If no gateway is running at that URL, it reports `PROBE-UNREACHABLE` (`high`).
+- **Secret Hygiene:** Never echo raw `CAPABILITY_SECRET` values, private keys, or live `capability_token` strings in agent responses or logs.
 
 ---
 
-## 7. Supporting References
+## 7. Package Contents & Supporting References
 
-- [references/ARCHITECTURE.md](references/ARCHITECTURE.md) — System architecture, request pipeline, and database schema.
-- [references/SECURITY_CAPABILITIES.md](references/SECURITY_CAPABILITIES.md) — Security rules, capability token contract, and guardrail patterns.
-- [references/USAGE_GUIDE.md](references/USAGE_GUIDE.md) — Detailed HTTP, Stdio, and Scanner CLI examples.
-- [references/TROUBLESHOOTING.md](references/TROUBLESHOOTING.md) — Common errors, exit codes, and diagnostics.
-- [config/config.example](config/config.example) — Safe configuration template (no real secrets).
+- [scripts/scanner.mjs](scripts/scanner.mjs) — Standalone zero-dependency CLI entrypoint.
+- [scripts/lib/config-audit.mjs](scripts/lib/config-audit.mjs) — `.env` and MCP JSON configuration auditor.
+- [scripts/lib/payload-inspector.mjs](scripts/lib/payload-inspector.mjs) — Pre-flight tool payload and guardrail inspector.
+- [scripts/lib/gateway-probe.mjs](scripts/lib/gateway-probe.mjs) — Optional read-only live gateway probe.
+- [config/config.example](config/config.example) — Safe sample configuration template (no real secrets) for testing `--mode config`.
+- [references/USAGE_GUIDE.md](references/USAGE_GUIDE.md) — Detailed scanner CLI examples and workflows.
+- [references/SECURITY_CAPABILITIES.md](references/SECURITY_CAPABILITIES.md) — Scanner detection rules and separate Gateway security reference.
+- [references/ARCHITECTURE.md](references/ARCHITECTURE.md) — Scanner module architecture and separate Gateway architecture reference.
+- [references/TROUBLESHOOTING.md](references/TROUBLESHOOTING.md) — Scanner exit codes, troubleshooting, and separate Gateway diagnostics reference.
